@@ -13,7 +13,7 @@ class STrack(BaseTrack):
         self.det_ind = det[6].astype('int')
 
         # wait activate
-        self._tlwh = np.asarray(self.tlbr_to_tlwh(det[0:4]), dtype=np.float)
+        self._tlwh = np.asarray(self.tlbr_to_tlwh(det[0:4]), dtype=float)
         self.kf = None
         self.mean, self.covariance = None, None
         self.is_activated = False
@@ -25,7 +25,7 @@ class STrack(BaseTrack):
         cx = self._tlwh[0] + 0.5 * self._tlwh[2]
         y2 = self._tlwh[1] +  self._tlwh[3]
         lendth = 2000 - y2
-        return np.asarray([cx, y2, lendth], dtype=np.float)
+        return np.asarray([cx, y2, lendth], dtype=float)
 
     def predict(self):
         mean_state = self.mean.copy()
@@ -151,7 +151,7 @@ class STrack(BaseTrack):
         cx = ret[0] + 0.5 * ret[2]
         y2 = ret[1] +  ret[3]
         lendth = 2000 - y2
-        return np.asarray([cx, y2, lendth], dtype=np.float)
+        return np.asarray([cx, y2, lendth], dtype=float)
 
     @staticmethod
     # @jit(nopython=True)

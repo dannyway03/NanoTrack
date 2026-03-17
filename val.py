@@ -25,8 +25,6 @@ from boxmot.utils.checks import TestRequirements
 __tr = TestRequirements()
 __tr.check_packages(('ultralytics @ git+https://github.com/mikel-brostrom/ultralytics.git', ))  # install
 
-import git
-from git import Repo
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 from ultralytics.utils.checks import check_requirements, print_args
@@ -59,6 +57,8 @@ class Evaluator:
         """
         val_tools_url = "https://github.com/JonathonLuiten/TrackEval"
         try:
+            from git import Repo
+            import git
             Repo.clone_from(val_tools_url, val_tools_path)
             LOGGER.info('Official MOT evaluation repo downloaded')
         except git.exc.GitError as err:
@@ -107,14 +107,20 @@ class Evaluator:
             original tracking results destination, eval tracking result destination
         """
 
-        # set paths
-        gt_folder = val_tools_path / 'data' / self.opt.benchmark / self.opt.split
-        mot_seqs_path = val_tools_path / 'data' / opt.benchmark / opt.split
+        # use external datasets path if provided and exists, otherwise fall back to val_utils/data
+        datasets_path = Path(opt.datasets_path)
+        if datasets_path.exists() and (datasets_path / opt.benchmark).exists():
+            gt_folder = datasets_path / self.opt.benchmark / self.opt.split
+            mot_seqs_path = datasets_path / opt.benchmark / opt.split
+        else:
+            gt_folder = val_tools_path / 'data' / self.opt.benchmark / self.opt.split
+            mot_seqs_path = val_tools_path / 'data' / opt.benchmark / opt.split
+
         if opt.benchmark == 'MOT17':
             # each sequences is present 3 times, one for each detector
             # (DPM, FRCNN, SDP). Keep only sequences from  one of them
             seq_paths = sorted([str(p / 'img1') for p in Path(mot_seqs_path).iterdir() if Path(p).is_dir()])
-            seq_paths = [Path(p) for p in seq_paths if 'FRCNN' in p]
+            seq_paths = [Path(p) for p in seq_paths if opt.mot17_det in p]
         elif opt.benchmark == 'MOT17-mini':
             mot_seqs_path = ROOT / 'assets' / self.opt.benchmark / self.opt.split
             gt_folder = ROOT / 'assets' / self.opt.benchmark / self.opt.split
@@ -179,6 +185,8 @@ class Evaluator:
             busy_devices = []
 
             for i, seq_path in enumerate(seq_paths):
+                LOGGER.info(f"Staring evaluation process on {seq_path}")
+
                 # spawn one subprocess per GPU in increasing order.
                 # When max devices are reached start at 0 again
                 if i > 0 and len(free_devices) == 0:
@@ -192,7 +200,13 @@ class Evaluator:
                 tracking_subprocess_device = free_devices.pop(0)
                 busy_devices.append(tracking_subprocess_device)
 
-                LOGGER.info(f"Staring evaluation process on {seq_path}")
+                det_args = []
+                if self.opt.dets_folder:
+                    det_txt = seq_path.parent / self.opt.dets_folder / 'det.txt'
+                    if det_txt.exists():
+                        det_args = ["--dets-path", str(det_txt)]
+                    else:
+                        LOGGER.warning(f"det.txt not found at {det_txt}, falling back to detector")
 
                 p = subprocess.Popen(
                     args=[
@@ -205,9 +219,9 @@ class Evaluator:
                         "--project", self.opt.project,
                         "--name", save_dir.name,
                         "--classes", *self.opt.classes,
-                        "--save" if self.opt.save else ""
-                        "--save-mot"
-                    ]           
+                        "--save-mot",
+                        *det_args,
+                    ]
                 )
 
                 processes.append(p)
@@ -218,7 +232,7 @@ class Evaluator:
 
             LOGGER.success("Evaluation succeeded")
 
-        print_args(vars(self.opt))
+        # print_args(vars(self.opt))
 
         if opt.gsi:
             # apply gaussian-smoothed interpolation
@@ -226,7 +240,15 @@ class Evaluator:
             gsi(mot_results_folder=save_dir / 'mot')
 
         # run the evaluation on the generated txts
-        d = [seq_path.parent.name for seq_path in seq_paths]
+        # --SEQMAP_FILE is broken in TrackEval's argparse (nargs='+' wraps it in a list).
+        # Instead, read sequences ourselves and pass via --SEQ_INFO which is handled correctly.
+        seqmap_file = Path(opt.datasets_path) / 'seqmaps' / f'{opt.benchmark}-{opt.split}{opt.mot17_det if opt.benchmark == "MOT17" else ""}.txt'
+        if seqmap_file.exists():
+            with open(seqmap_file) as f:
+                seqs = [l.strip() for l in f if l.strip() and l.strip() != 'name']
+        else:
+            seqs = [seq_path.parent.name for seq_path in seq_paths]
+        seq_args = ["--SEQ_INFO", *seqs]
         p = subprocess.Popen(
             args=[
                 sys.executable, val_tools_path / 'scripts' / 'run_mot_challenge.py',
@@ -240,7 +262,7 @@ class Evaluator:
                 "--TRACKER_SUB_FOLDER", "",
                 "--NUM_PARALLEL_CORES", "4",
                 "--SKIP_SPLIT_FOL", "True",
-                "--SEQ_INFO", *d
+                *seq_args
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -255,8 +277,6 @@ class Evaluator:
             LOGGER.error(stdout)
             sys.exit(1)
 
-        LOGGER.info(stdout)
-
         # save MOT results in txt
         with open(save_dir / 'MOT_results.txt', 'w') as f:
             f.write(stdout)
@@ -269,6 +289,119 @@ class Evaluator:
         shutil.copyfile(tracking_config, save_dir / Path(tracking_config).name)
 
         return stdout
+
+    def _parse_section(self, lines, section_prefix):
+        """Parse a named metric section from TrackEval stdout.
+        Returns {seq_name: {col: val_str}} including 'COMBINED'.
+        """
+        header_cols = None
+        data = {}
+        in_section = False
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                if in_section:
+                    break
+                continue
+            if stripped.startswith(section_prefix + ':'):
+                in_section = True
+                parts = stripped.split()
+                # format: "SECTION: tracker-display  col1  col2  ..."
+                header_cols = parts[2:]
+                continue
+            if in_section and header_cols is not None:
+                parts = stripped.split()
+                if not parts:
+                    break
+                seq_name = parts[0]
+                values = parts[1:]
+                data[seq_name] = {
+                    col: (values[i] if i < len(values) else 'N/A')
+                    for i, col in enumerate(header_cols)
+                }
+        return data
+
+    def print_eval_table(self, stdout, seq_paths=None):
+        """Parse TrackEval stdout and print a compact results table."""
+        lines = stdout.splitlines()
+
+        frames_map = {}
+        if seq_paths:
+            for sp in seq_paths:
+                seq_dir = Path(sp).parent
+                seq_name = seq_dir.name
+                seqinfo = seq_dir / 'seqinfo.ini'
+                if seqinfo.exists():
+                    with open(seqinfo) as f:
+                        for ln in f:
+                            if ln.strip().startswith('seqLength'):
+                                frames_map[seq_name] = int(ln.split('=')[1].strip())
+                                break
+
+        hota = self._parse_section(lines, 'HOTA')
+        clear = self._parse_section(lines, 'CLEAR')
+        ident = self._parse_section(lines, 'Identity')
+
+        seqs = sorted(k for k in hota if k != 'COMBINED')
+        if not seqs:
+            return
+
+        seq_w = max(16, max(len(s) + 4 for s in seqs))
+        widths = [seq_w, 7, 7, 7, 7, 4, 4, 5, 5]
+
+        def fmt_f(d, key):
+            v = d.get(key, '')
+            try: return f'{float(v):.1f}'
+            except: return str(v)
+
+        def fmt_i(d, key):
+            v = d.get(key, '')
+            try: return str(int(float(v)))
+            except: return str(v)
+
+        def sep_line(l, m, r):
+            return l + m.join('─' * (w + 2) for w in widths) + r
+
+        def make_row(name, h, c, i, frames=None, combined=False):
+            prefix = '  ' if combined else '✓ '
+            frames_str = str(frames) if frames is not None else '?'
+            cells = [
+                f'{prefix + name:<{widths[0]}}',
+                f'{frames_str:>{widths[1]}}',
+                f'{fmt_f(h, "HOTA"):>{widths[2]}}',
+                f'{fmt_f(c, "MOTA"):>{widths[3]}}',
+                f'{fmt_f(i, "IDF1"):>{widths[4]}}',
+                f'{fmt_i(c, "MT"):>{widths[5]}}',
+                f'{fmt_i(c, "ML"):>{widths[6]}}',
+                f'{fmt_i(c, "IDSW"):>{widths[7]}}',
+                f'{fmt_i(c, "Frag"):>{widths[8]}}',
+            ]
+            return '│' + '│'.join(f' {cell} ' for cell in cells) + '│'
+
+        headers = ['Sequence', 'Frames', 'HOTA', 'MOTA', 'IDF1', 'MT', 'ML', 'IDsw', 'Frag']
+        header_cells = [
+            f'{headers[0]:<{widths[0]}}',
+            *[f'{h:>{widths[i+1]}}' for i, h in enumerate(headers[1:])],
+        ]
+
+        total_frames = sum(frames_map.values()) or None
+
+        rows = [sep_line('┌', '┬', '┐')]
+        rows.append('│' + '│'.join(f' {c} ' for c in header_cells) + '│')
+        rows.append(sep_line('├', '┼', '┤'))
+        for seq in seqs:
+            rows.append(make_row(
+                seq, hota.get(seq, {}), clear.get(seq, {}), ident.get(seq, {}),
+                frames_map.get(seq)
+            ))
+        rows.append(sep_line('├', '┼', '┤'))
+        rows.append(make_row(
+            'Combined',
+            hota.get('COMBINED', {}), clear.get('COMBINED', {}), ident.get('COMBINED', {}),
+            total_frames, combined=True
+        ))
+        rows.append(sep_line('└', '┴', '┘'))
+        print('\n'.join(rows))
 
     def parse_mot_results(self, results):
         """Extract the COMBINED HOTA, MOTA, IDF1 from the results generate by the
@@ -301,12 +434,15 @@ class Evaluator:
         """
         e = Evaluator(opt)
         val_tools_path = ROOT / 'val_utils'
-        e.download_mot_eval_tools(val_tools_path)
-        if any(opt.benchmark == s for s in ['MOT16', 'MOT17', 'MOT20']):
+        # e.download_mot_eval_tools(val_tools_path)
+        datasets_path = Path(opt.datasets_path)
+        dataset_already_available = (datasets_path / opt.benchmark).exists()
+        if any(opt.benchmark == s for s in ['MOT16', 'MOT17', 'MOT20']) and not dataset_already_available:
             e.download_mot_dataset(val_tools_path, opt.benchmark)
         seq_paths, save_dir, MOT_results_folder, gt_folder = e.eval_setup(opt, val_tools_path)
         free_devices = e.device_setup(opt, seq_paths)
         results = e.eval(opt, seq_paths, save_dir, MOT_results_folder, val_tools_path, gt_folder, free_devices)
+        e.print_eval_table(results, seq_paths)
         # extract main metric results: HOTA, MOTA, IDF1
         combined_results = self.parse_mot_results(results)
 
@@ -324,8 +460,8 @@ def parse_opt():
     parser.add_argument('--model', type=str, default=WEIGHTS / 'nanodet-plus-m_416.pth', help='model.pt path(s)')
     parser.add_argument('--reid-model', type=str, default=WEIGHTS / 'osnet_x0_25_msmt17.pt')
     parser.add_argument("--config", help="model config file path", default= CONFIG / 'nanodet' /'nanodet-plus-m_416.yml')
-    parser.add_argument('--tracking-method', type=str, default='nanotrack',
-                        help='strongsort, ocsort')
+    parser.add_argument('--tracking-method', type=str, default='ocsort',
+                        help='strongsort, botsort')
     parser.add_argument('--name', default='exp',
                         help='save results to project/name')
     parser.add_argument('--classes', nargs='+', type=str, default=['0'],
@@ -336,21 +472,28 @@ def parse_opt():
                         help='existing project/name ok, do not increment')
     parser.add_argument('--gsi', action='store_true',
                         help='apply gsi to results')
-    parser.add_argument('--benchmark', type=str, default='MOT16',
+    parser.add_argument('--benchmark', type=str, default='MOT20',
                         help='MOT16, MOT17, MOT20')
+    parser.add_argument('--mot17-det', type=str, default='',
+                        help='MOT17 detector variant: DPM, FRCNN, SDP')
+    parser.add_argument('--datasets-path', type=str, default='/home/briox/Software/datasets',
+                        help='path to existing MOT datasets folder (skips download if benchmark found there)')
+    parser.add_argument('--dets-folder', type=str, default='yolox-nano',
+                        help='subfolder inside each sequence containing det.txt (e.g. "det", "yolox-X"). '
+                             'When set, bypasses the detector and uses precomputed detections.')
     parser.add_argument('--split', type=str, default='train',
                         help='existing project/name ok, do not increment')
     parser.add_argument('--eval-existing', action='store_true',
                         help='evaluate existing results under project/name/mot')
     parser.add_argument('--conf', type=float, default=0.3,
                         help='confidence threshold')
-    parser.add_argument('--imgsz', '--img-size', nargs='+', type=int, default=[1920],
+    parser.add_argument('--imgsz', '--img-size', nargs='+', type=int, default=[1088],
                         help='inference size h,w')
-    parser.add_argument('--device', default='0',
+    parser.add_argument('--device', default='cpu',
                         help='cuda device, i.e. 0 or 0,1,2,3 or cpu')
     parser.add_argument('--save', action='store_true',
                         help='save video tracking results')
-    parser.add_argument('--processes-per-device', type=int, default=2,
+    parser.add_argument('--processes-per-device', type=int, default=1,
                         help='how many subprocesses can be invoked per GPU (to manage memory consumption)')
     parser.add_argument(
         "--demo", default="image", help="demo type, eg. image, video and webcam"
@@ -366,7 +509,15 @@ def parse_opt():
         device.append(a)
     opt.device = device
 
-    print_args(vars(opt))
+    opt.name = str(opt.tracking_method)
+
+    # print_args(vars(opt))
+    print ('tracker: ')
+    print (opt.tracking_method)
+    print('detector: ')
+    print(opt.dets_folder)
+
+
     return opt
 
 

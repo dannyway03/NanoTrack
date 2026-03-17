@@ -168,10 +168,12 @@ class KalmanBoxTracker(object):
         """
         Advances the state vector and returns the predicted bounding box estimate.
         """
-        if (self.kf.x[6] + self.kf.x[2]) <= 0:
-            self.kf.x[6] *= 0.0
-
+        # Rate-limit scale velocity: allow at most 50% shrink per step
+        self.kf.x[6] = max(self.kf.x[6], -0.5 * max(self.kf.x[2], 1.0))
         self.kf.predict()
+        # Hard floor: keep scale and aspect ratio positive after predict
+        self.kf.x[2] = max(self.kf.x[2], 1.0)
+        self.kf.x[3] = max(self.kf.x[3], 0.1)
         self.age += 1
         if self.time_since_update > 0:
             self.hit_streak = 0

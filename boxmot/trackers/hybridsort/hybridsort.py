@@ -56,6 +56,7 @@ def convert_x_to_bbox(x, score=None):
     """
     w = np.sqrt(x[2] * x[4])
     h = x[2] / w
+
     score = x[3]
     if score is None:
         return np.array([x[0] - w / 2., x[1] - h / 2., x[0] + w / 2., x[1] + h / 2.]).reshape((1, 4))
@@ -192,14 +193,18 @@ class KalmanBoxTracker(object):
         self.smooth_feat = None
         buffer_size = longterm_bank_length
         self.features = deque([], maxlen=buffer_size)
-        self.update_features(temp_feat)
+        if temp_feat is not None:
+            self.update_features(temp_feat)
 
         # momentum of embedding update
         self.alpha = alpha
 
     # ReID. for update embeddings during tracking
     def update_features(self, feat, score=-1):
-        feat /= np.linalg.norm(feat)
+        norm = np.linalg.norm(feat)
+        if norm <= 0:
+            return
+        feat /= norm
         self.curr_feat = feat
         if self.smooth_feat is None:
             self.smooth_feat = feat
@@ -301,10 +306,12 @@ class KalmanBoxTracker(object):
         """
         Advances the state vector and returns the predicted bounding box estimate.
         """
-        if ((self.kf.x[7] + self.kf.x[2]) <= 0):
-            self.kf.x[7] *= 0.0
-
+        # Rate-limit scale velocity: allow at most 50% shrink per step
+        self.kf.x[7] = max(self.kf.x[7], -0.5 * max(self.kf.x[2], 1.0))
         self.kf.predict()
+        # Hard floor: keep scale and aspect ratio positive after predict
+        self.kf.x[2] = max(self.kf.x[2], 1.0)
+        self.kf.x[4] = max(self.kf.x[4], 0.1)
         self.age += 1
         if (self.time_since_update > 0):
             self.hit_streak = 0
@@ -332,7 +339,8 @@ class KalmanBoxTracker(object):
 
 class HybridSORT(object):
     def __init__(self, reid_weights, device, half, det_thresh, max_age=30, min_hits=3,
-                 iou_threshold=0.3, delta_t=3, asso_func="iou", inertia=0.2, use_byte=False):
+                 iou_threshold=0.3, delta_t=3, asso_func="iou", inertia=0.2, use_byte=False, use_reid=True,
+                 with_longterm_reid_correction=True, tcm_first_step_weight=0.0, tcm_byte_step_weight=1.0):
         """
         Sets key parameters for SORT
         """
@@ -348,18 +356,18 @@ class HybridSORT(object):
         self.inertia = inertia
         self.use_byte = use_byte
         self.low_thresh = 0.1
-        self.EG_weight_high_score = 1.3
-        self.EG_weight_low_score = 1.2
+        self.EG_weight_high_score = 1.3 if use_reid else 0
+        self.EG_weight_low_score  = 1.2 if use_reid else 0
         self.TCM_first_step = True
-        self.with_longterm_reid = True
-        self.with_longterm_reid_correction = True
+        self.with_longterm_reid = use_reid
+        self.with_longterm_reid_correction = with_longterm_reid_correction and use_reid
         self.longterm_reid_weight = 0
-        self.TCM_first_step_weight = 0
         self.high_score_matching_thresh = 0.8
         self.longterm_reid_correction_thresh = 0.4
         self.longterm_reid_correction_thresh_low = 0.4
         self.TCM_byte_step = True
-        self.TCM_byte_step_weight = 1.0
+        self.TCM_first_step_weight = tcm_first_step_weight
+        self.TCM_byte_step_weight = tcm_byte_step_weight
         self.dataset = 'dancetrack'
         self.ECC = False
         KalmanBoxTracker.count = 0
@@ -395,7 +403,7 @@ class HybridSORT(object):
         scores = dets[:, 4]
         bboxes = dets[:, :4]
 
-        dets_embs = self.model.get_features(bboxes, im)
+        use_reid = self.EG_weight_high_score > 0 or self.EG_weight_low_score > 0
         dets0 = np.concatenate((dets, np.expand_dims(scores, axis=-1)), axis=1)
         dets = np.concatenate((bboxes, np.expand_dims(scores, axis=-1)), axis=1)
         inds_low = scores > self.low_thresh
@@ -404,18 +412,20 @@ class HybridSORT(object):
         dets_second = dets[inds_second]  # detections for second matching
         remain_inds = scores > self.det_thresh
         dets = dets[remain_inds]
-        id_feature_keep = dets_embs[remain_inds]  # ID feature of 1st stage matching
-        id_feature_second = dets_embs[inds_second]  # ID feature of 2nd stage matching
+        if use_reid:
+            dets_embs = self.model.get_features(bboxes, im)
+            id_feature_keep = dets_embs[remain_inds]
+            id_feature_second = dets_embs[inds_second]
+        else:
+            id_feature_keep = None
+            id_feature_second = None
 
         trks = np.zeros((len(self.trackers), 8))
         to_del = []
         ret = []
         for t, trk in enumerate(trks):
             pos, kalman_score, simple_score = self.trackers[t].predict()
-            try:
-                trk[:6] = [pos[0][0], pos[0][1], pos[0][2], pos[0][3], kalman_score, simple_score[0]]
-            except Exception:
-                trk[:6] = [pos[0][0], pos[0][1], pos[0][2], pos[0][3], kalman_score, simple_score]
+            trk[:6] = [pos[0][0], pos[0][1], pos[0][2], pos[0][3], float(kalman_score), float(simple_score)]
             if np.any(np.isnan(pos)):
                 to_del.append(t)
         trks = np.ma.compress_rows(np.ma.masked_invalid(trks))
@@ -439,11 +449,11 @@ class HybridSORT(object):
         """
         if self.EG_weight_high_score > 0 and self.TCM_first_step:
             track_features = np.asarray([track.smooth_feat for track in self.trackers],
-                                        dtype=np.float)
+                                        dtype=float)
             emb_dists = embedding_distance(track_features, id_feature_keep).T
             if self.with_longterm_reid or self.with_longterm_reid_correction:
                 long_track_features = np.asarray([np.vstack(list(track.features)).mean(0) for track in self.trackers],
-                                                 dtype=np.float)
+                                                 dtype=float)
                 assert track_features.shape == long_track_features.shape
                 long_emb_dists = embedding_distance(long_track_features, id_feature_keep).T
                 assert emb_dists.shape == long_emb_dists.shape
@@ -468,7 +478,9 @@ class HybridSORT(object):
 
         # update with id feature
         for m in matched:
-            self.trackers[m[1]].update(dets[m[0], :], dets0[m[0], 5], dets0[m[0], 6], id_feature_keep[m[0], :])
+            self.trackers[m[1]].update(dets[m[0], :], dets0[m[0], 5], dets0[m[0], 6],
+                                       id_feature_keep[m[0], :] if use_reid else None,
+                                       update_feature=use_reid)
 
         """
             Second round of associaton by OCR
@@ -485,13 +497,14 @@ class HybridSORT(object):
                     get a higher performance especially on MOT17/MOT20 datasets. But we keep it
                     uniform here for simplicity
                 """
+                iou_left_thre = iou_left
                 if self.TCM_byte_step:
                     iou_left -= np.array(
                         cal_score_dif_batch_two_score(dets_second, u_trks) * self.TCM_byte_step_weight
                     )
                     iou_left_thre = iou_left
                 if self.EG_weight_low_score > 0:
-                    u_track_features = np.asarray([track.smooth_feat for track in u_tracklets], dtype=np.float)
+                    u_track_features = np.asarray([track.smooth_feat for track in u_tracklets], dtype=float)
                     emb_dists_low_score = embedding_distance(u_track_features, id_feature_second).T
                     matched_indices = linear_assignment(-iou_left + self.EG_weight_low_score * emb_dists_low_score,
                                                         )
@@ -510,7 +523,9 @@ class HybridSORT(object):
                             continue
                     self.trackers[trk_ind].update(
                         dets_second[det_ind, :],
-                        id_feature_second[det_ind, :],
+                        None,
+                        None,
+                        id_feature_second[det_ind, :] if use_reid else None,
                         update_feature=False
                     )     # [hgx0523] do not update with id feature
                     to_remove_trk_indices.append(trk_ind)
@@ -540,7 +555,7 @@ class HybridSORT(object):
                         dets[det_ind, :],
                         dets0[det_ind, 5],
                         dets0[det_ind, 6],
-                        id_feature_keep[det_ind, :],
+                        id_feature_keep[det_ind, :] if use_reid else None,
                         update_feature=False
                     )
                     to_remove_det_indices.append(det_ind)
@@ -553,7 +568,8 @@ class HybridSORT(object):
 
         # create and initialise new trackers for unmatched detections
         for i in unmatched_dets:
-            trk = KalmanBoxTracker(dets[i, :], dets0[i, 5], dets0[i, 6], id_feature_keep[i, :], delta_t=self.delta_t)
+            trk = KalmanBoxTracker(dets[i, :], dets0[i, 5], dets0[i, 6],
+                                   id_feature_keep[i, :] if use_reid else None, delta_t=self.delta_t)
             self.trackers.append(trk)
         i = len(self.trackers)
         for trk in reversed(self.trackers):

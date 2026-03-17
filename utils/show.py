@@ -1,5 +1,6 @@
 import os
 import cv2
+import numpy as np
 from utils.utils import create_exp
 
 color = [(75, 25, 230), (75, 180, 60), (25, 225, 255), (216, 99, 67), (49, 130, 245), (244, 212, 66), (230, 46, 240), (212, 222, 250), (144, 153, 70), (255, 190, 220), (36, 146, 154), (0, 0, 128), (195, 255, 170), (117, 0, 0), (169, 169, 169), (0, 0, 0), (83, 44, 0), (16, 165, 255), (198, 132, 12), (102, 189, 255), (77, 77, 247), (164, 85, 36), (172, 183, 65)]  # BGR
@@ -212,3 +213,48 @@ class Show:
                         self.tf,
                         lineType=cv2.LINE_AA
                     )
+
+    def draw_mot_stats(self, stats):
+        """Overlay MOT statistics HUD on the image.
+
+        Required keys: frame, active, dets, total_ids, new_ids, lost_ids, fps
+        Optional GT keys: tp, fp, fn, idsw, fragm, cum_idsw, cum_fragm, mota
+        """
+        lines = [
+            f"Frame:{stats['frame']:>5}   FPS:{stats['fps']:>5.1f}",
+            f"Active:{stats['active']:>4}   Dets:{stats['dets']:>4}",
+            f"IDs:{stats['total_ids']:>4}  New:{stats['new_ids']:>3}  Lost:{stats['lost_ids']:>3}",
+        ]
+        if 'tp' in stats:
+            lines += [
+                f"--- Frame -------------------",
+                f"TP:{stats['tp']:>4}  FP:{stats['fp']:>4}  FN:{stats['fn']:>4}",
+                f"IDSw:{stats['idsw']:>3}  Fragm:{stats['fragm']:>3}",
+                f"--- Cumulative --------------",
+                f"IDSw:{stats['cum_idsw']:>4}  Fragm:{stats['cum_fragm']:>4}",
+                f"Prec:{stats['prec']*100:>5.1f}%  Rec:{stats['rec']*100:>5.1f}%",
+                f"AssA:{stats['assa']*100:>5.1f}%  MOTA:{stats['mota']*100:>5.1f}%",
+            ]
+
+        font       = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 0.7
+        thickness  = 2
+        pad        = 8
+        # derive line_h from actual font metrics so lines never overlap
+        (_, text_h), baseline = cv2.getTextSize("Ag", font, font_scale, thickness)
+        line_h = text_h + baseline + 4
+
+        max_w = max(cv2.getTextSize(l, font, font_scale, thickness)[0][0] for l in lines)
+        box_w = max_w + pad * 2
+        box_h = line_h * len(lines) + pad * 2
+        x0, y0 = 10, 10
+
+        overlay = self.img.copy()
+        cv2.rectangle(overlay, (x0, y0), (x0 + box_w, y0 + box_h), (0, 0, 0), -1)
+        cv2.addWeighted(overlay, 0.5, self.img, 0.5, 0, self.img)
+
+        for i, line in enumerate(lines):
+            color = (180, 180, 180) if line.startswith('─') else (255, 255, 255)
+            y = y0 + pad + (i + 1) * line_h
+            cv2.putText(self.img, line, (x0 + pad, y), font, font_scale,
+                        color, thickness, cv2.LINE_AA)

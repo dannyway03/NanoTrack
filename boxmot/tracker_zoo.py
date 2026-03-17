@@ -21,6 +21,8 @@ def create_tracker(tracker_type, tracker_config, reid_weights, device, half, per
         cfg = yaml.load(f.read(), Loader=yaml.FullLoader)
     cfg = SimpleNamespace(**cfg)  # easier dict acces by dot, instead of ['']
 
+    use_reid = getattr(cfg, 'use_reid', True)
+
     if tracker_type == 'strongsort':
         from boxmot.trackers.strongsort.strong_sort import StrongSORT
         strongsort = StrongSORT(
@@ -34,7 +36,7 @@ def create_tracker(tracker_type, tracker_config, reid_weights, device, half, per
             nn_budget=cfg.nn_budget,
             mc_lambda=cfg.mc_lambda,
             ema_alpha=cfg.ema_alpha,
-
+            use_reid=use_reid,
         )
         return strongsort
 
@@ -78,6 +80,7 @@ def create_tracker(tracker_type, tracker_config, reid_weights, device, half, per
             appearance_thresh=cfg.appearance_thresh,
             cmc_method=cfg.cmc_method,
             frame_rate=cfg.frame_rate,
+            use_reid=use_reid,
         )
         return botsort
     elif tracker_type == 'deepocsort':
@@ -111,6 +114,10 @@ def create_tracker(tracker_type, tracker_config, reid_weights, device, half, per
             delta_t=cfg.delta_t,
             asso_func=cfg.asso_func,
             inertia=cfg.inertia,
+            use_reid=use_reid,
+            with_longterm_reid_correction=getattr(cfg, 'with_longterm_reid_correction', True) and use_reid,
+            tcm_first_step_weight=getattr(cfg, 'tcm_first_step_weight', 0.0),
+            tcm_byte_step_weight=getattr(cfg, 'tcm_byte_step_weight', 1.0),
         )
         return hybridsort
     elif tracker_type == 'nanotrack':
@@ -131,20 +138,44 @@ def create_tracker(tracker_type, tracker_config, reid_weights, device, half, per
 
     elif tracker_type == 'sparsetrack':
         from boxmot.trackers.sparsetrack.sparse_tracker import SparseTracker
-        
+
         sparsetracker = SparseTracker(
             track_thresh=cfg.track_thresh,
             match_thresh=cfg.match_thresh,
             confirm_thresh=cfg.confirm_thresh,
             track_buffer=cfg.track_buffer,
-            down_scale = cfg.down_scale, 
+            down_scale = cfg.down_scale,
             depth_levels = cfg.depth_levels,
             depth_levels_low=cfg.depth_levels_low,
             frame_rate=cfg.frame_rate
         )
-        
+
         return sparsetracker
-    
+
+    elif tracker_type == 'sfsort':
+        from boxmot.trackers.sfsort.sfsort import SFSORT
+        return SFSORT(
+            high_th=cfg.high_th,
+            match_th_first=cfg.match_th_first,
+            new_track_th=cfg.new_track_th,
+            low_th=cfg.low_th,
+            match_th_second=cfg.match_th_second,
+            dynamic_tuning=cfg.dynamic_tuning,
+            cth=cfg.cth,
+            high_th_m=cfg.high_th_m,
+            new_track_th_m=cfg.new_track_th_m,
+            match_th_first_m=cfg.match_th_first_m,
+            obb_theta_damping=cfg.obb_theta_damping,
+            marginal_timeout=cfg.marginal_timeout,
+            central_timeout=cfg.central_timeout,
+        )
+
+    elif tracker_type == 'fasttracker':
+        from boxmot.trackers.fasttracker.fasttracker import FasttrackerAdapter
+        frame_rate = getattr(cfg, 'frame_rate', 30)
+        config = {k: v for k, v in vars(cfg).items() if k not in ('conf_thres', 'frame_rate')}
+        return FasttrackerAdapter(config=config, frame_rate=frame_rate)
+
     else:
         print('No such tracker')
         exit()

@@ -1,9 +1,13 @@
+use_reid: False
+with_longterm_reid_correction: False
 asso_func: iou
 conf_thres: 0.5122620708221085
 delta_t: 3
 det_thresh: 0.45
-inertia: 0.2
+inertia: 0.05
 iou_thresh: 0.3
 max_age: 30
 min_hits: 1
 use_byte: False
+tcm_first_step_weight: 0.0
+tcm_byte_step_weight: 1.0

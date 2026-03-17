@@ -196,6 +196,7 @@ class BoTSORT(object):
         appearance_thresh: float = 0.25,
         cmc_method: str = "sparseOptFlow",
         frame_rate=30,
+        use_reid=True,
     ):
         self.tracked_stracks = []  # type: list[STrack]
         self.lost_stracks = []  # type: list[STrack]
@@ -214,8 +215,9 @@ class BoTSORT(object):
         self.kalman_filter = BotSortKalmanFilterAdapter()
 
         # ReID module
+        self.use_reid = use_reid
         self.proximity_thresh = proximity_thresh
-        self.appearance_thresh = appearance_thresh
+        self.appearance_thresh = appearance_thresh if use_reid else float('inf')
 
         self.model = ReIDDetectMultiBackend(
             weights=model_weights, device=device, fp16=fp16
@@ -257,7 +259,7 @@ class BoTSORT(object):
         dets_first = dets[first_mask]
 
         """Extract embeddings """
-        features_high = self.model.get_features(dets_first[:, 0:4], img)
+        features_high = self.model.get_features(dets_first[:, 0:4], img) if self.use_reid else np.zeros((len(dets_first), 1))
 
         if len(dets) > 0:
             """Detections"""

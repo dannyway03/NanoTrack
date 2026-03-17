@@ -269,7 +269,7 @@ class AnnoCropper(object):
         for item in chips:
             if item[2] - item[0] > chip_size * 1.1 or item[3] - item[1] > chip_size * 1.1:
                 raise ValueError(item)
-        chips = np.array(chips, dtype=np.float)
+        chips = np.array(chips, dtype=float)
 
         raw_size_chips = chips / scale
         return raw_size_chips
@@ -299,7 +299,7 @@ class AnnoCropper(object):
         target_mins = mins * scale
 
         low = valid_ratio_range[0] if valid_ratio_range[0] > 0 else 0
-        high = valid_ratio_range[1] if valid_ratio_range[1] > 0 else np.finfo(np.float).max
+        high = valid_ratio_range[1] if valid_ratio_range[1] > 0 else np.finfo(float).max
 
         valid_boxes_idx = np.nonzero((low <= box_ratio) & (box_ratio < high) & (target_mins >= 2))[0]
         valid_boxes = gt_boxes[valid_boxes_idx]

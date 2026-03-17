@@ -188,8 +188,14 @@ class ReIDDetectMultiBackend(nn.Module):
     def preprocess(self, xyxys, img):
         crops = []
         # dets are of different sizes so batch preprocessing is not possible
+        h, w = img.shape[:2]
         for box in xyxys:
             x1, y1, x2, y2 = box.astype('int')
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(w, x2), min(h, y2)
+            if x2 <= x1 or y2 <= y1:
+                crops.append(np.zeros((256, 128, 3), dtype=np.float32))
+                continue
             crop = img[y1:y2, x1:x2]
             # resize
             crop = cv2.resize(
@@ -289,7 +295,7 @@ class ReIDDetectMultiBackend(nn.Module):
 
     def warmup(self, imgsz=[(256, 128, 3)]):
         # warmup model by running inference once
-        if self.device.type != "cpu":
+        if self.device != "cpu":
             im = np.random.randint(0, 255, *imgsz, dtype=np.uint8)
             im = self.preprocess(xyxys=np.array([[0, 0, 128, 256]]), img=im)
             self.forward(im)  # warmup

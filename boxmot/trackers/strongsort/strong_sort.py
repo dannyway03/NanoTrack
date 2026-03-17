@@ -23,14 +23,16 @@ class StrongSORT(object):
         nn_budget=100,
         mc_lambda=0.995,
         ema_alpha=0.9,
+        use_reid=True,
     ):
+        self.use_reid = use_reid
         self.model = ReIDDetectMultiBackend(
             weights=model_weights,
             device=device,
             fp16=fp16
         )
         self.tracker = Tracker(
-            metric=NearestNeighborDistanceMetric("cosine", max_dist, nn_budget),
+            metric=NearestNeighborDistanceMetric("cosine", max_dist if use_reid else float('inf'), nn_budget),
             max_iou_dist=max_iou_dist,
             max_age=max_age,
             n_init=n_init,
@@ -65,7 +67,7 @@ class StrongSORT(object):
                 track.camera_update(warp_matrix)
 
         # extract appearance information for each detection
-        features = self.model.get_features(xyxy, img)
+        features = self.model.get_features(xyxy, img) if self.use_reid else np.zeros((len(xyxy), 1))
 
         tlwh = xyxy2tlwh(xyxy)
         detections = [

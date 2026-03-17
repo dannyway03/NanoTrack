@@ -13,7 +13,7 @@ class STrack(BaseTrack):
         self.det_ind = det[6]
         
         # wait activate
-        self._tlwh = np.asarray(self.tlbr_to_tlwh(det[0:4]), dtype=np.float)
+        self._tlwh = np.asarray(self.tlbr_to_tlwh(det[0:4]), dtype=float)
         self.kalman_filter = None
         self.mean, self.covariance = None, None
         self.is_activated = False
@@ -26,7 +26,7 @@ class STrack(BaseTrack):
         cx = self._tlwh[0] + 0.5 * self._tlwh[2]
         y2 = self._tlwh[1] +  self._tlwh[3]
         lendth = 2000 - y2
-        return np.asarray([cx, y2, lendth], dtype=np.float)
+        return np.asarray([cx, y2, lendth], dtype=float)
     
     def speed_direction(self, next):
         cx1, cy1 = (self.tlbr[0] + self.tlbr[2]) / 2.0, (self.tlbr[1] + self.tlbr[3]) / 2.0
@@ -167,7 +167,7 @@ class STrack(BaseTrack):
         cx = ret[0] + 0.5 * ret[2]
         y2 = ret[1] +  ret[3]
         lendth = 2000 - y2
-        return np.asarray([cx, y2, lendth], dtype=np.float)
+        return np.asarray([cx, y2, lendth], dtype=float)
 
     @staticmethod
     # @jit(nopython=True)
@@ -283,31 +283,23 @@ class NanoTracker(object):
         self.depth_levels_low = depth_levels_low
     
     def get_deep_range(self, objs, step, objs_ori):
-        final_mask = [np.array([False] * len(objs_ori)) for _ in range(step)]
-        #print(final_mask)
+        final_mask = [np.zeros(len(objs_ori), dtype=bool) for _ in range(step)]
+        ori_index = {id(obj): idx for idx, obj in enumerate(objs_ori)}
         for obj in objs:
-            col = []
-            for t in obj:
-                lend = (t.deep_vec)[2]
-                col.append(lend)
+            col = [t.deep_vec[2] for t in obj]
             max_len, mix_len = max(col), min(col)
             if max_len != mix_len:
-                deep_range =np.arange(mix_len, max_len, (max_len - mix_len + 1) / step)
+                deep_range = np.arange(mix_len, max_len, (max_len - mix_len + 1) / step)
                 if deep_range[-1] < max_len:
-                    deep_range = np.concatenate([deep_range, np.array([max_len],)])
+                    deep_range = np.concatenate([deep_range, np.array([max_len])])
                     deep_range[0] = np.floor(deep_range[0])
                     deep_range[-1] = np.ceil(deep_range[-1])
-            else:    
-                deep_range = [mix_len,] 
-            masks = self.get_sub_mask(deep_range, col)     
-
+            else:
+                deep_range = [mix_len]
+            masks = self.get_sub_mask(deep_range, col)
             for j, mask in enumerate(masks):
-                idx = np.argwhere(mask == True)
-                for idd in idx:
-                    det = obj[idd[0]]
-                    index = objs_ori.index(det)
-                    final_mask[j][index] = True
-        #print(final_mask)
+                for idd in np.argwhere(mask):
+                    final_mask[j][ori_index[id(obj[idd[0]])]] = True
         return final_mask
     
     def get_sub_mask(self, deep_range, col):
@@ -343,32 +335,16 @@ class NanoTracker(object):
 
         u_detection, u_tracks, res_det, res_track = [], [], [], []
         if len(track_mask) != 0:
-            if  len(track_mask) < len(det_mask):
+            if len(track_mask) < len(det_mask):
                 for i in range(len(det_mask) - len(track_mask)):
-                    idx = np.argwhere(det_mask[len(track_mask) + i] == True)
-                    for idd in idx:
-                        res_det.append(detections[idd[0]])
+                    res_det += [detections[idd[0]] for idd in np.argwhere(det_mask[len(track_mask) + i])]
             elif len(track_mask) > len(det_mask):
                 for i in range(len(track_mask) - len(det_mask)):
-                    idx = np.argwhere(track_mask[len(det_mask) + i] == True)
-                    for idd in idx:
-                        res_track.append(tracks[idd[0]])
+                    res_track += [tracks[idd[0]] for idd in np.argwhere(track_mask[len(det_mask) + i])]
 
             for i, (dm, tm) in enumerate(zip(det_mask, track_mask)):
-                det_idx = np.argwhere(dm == True)
-                trk_idx = np.argwhere(tm == True)
-                
-                # search det 
-                det_ = []
-                for idd in det_idx:
-                    det_.append(detections[idd[0]])
-                det_ = det_ + u_detection
-                # search trk
-                track_ = []
-                for idt in trk_idx:
-                    track_.append(tracks[idt[0]])
-                # update trk
-                track_ = track_ + u_tracks
+                det_ = [detections[idd[0]] for idd in np.argwhere(dm)] + u_detection
+                track_ = [tracks[idt[0]] for idt in np.argwhere(tm)] + u_tracks
                 
                 dists = iou_distance(track_, det_)
                 if is_fuse:
@@ -443,15 +419,14 @@ class NanoTracker(object):
 
         dists = iou_distance(self.pre_high, detections_second)
 
-        true_indices = [index for index, value in enumerate(np.any(dists < 0.2, axis=0)) if value]
+        true_indices = np.where(np.any(dists < 0.2, axis=0))[0]
 
-        selected_detections = [detections_second[index] for index in true_indices]
-        detections.extend(selected_detections)
-
-        detections_second = [det for index, det in enumerate(detections_second) if index not in true_indices]
+        detections.extend(detections_second[i] for i in true_indices)
+        true_set = set(true_indices.tolist())
+        detections_second = [det for index, det in enumerate(detections_second) if index not in true_set]
 
         dists = iou_distance(self.pre_low, detections_second)
-        true_indices = [index for index, value in enumerate(np.any(dists < 0.01, axis=0)) if value]
+        true_indices = np.where(np.any(dists < 0.01, axis=0))[0]
         selected_detections = [detections_second[index] for index in true_indices]
         for selected_detection in selected_detections:
             selected_detection.ini = True
@@ -537,8 +512,8 @@ class NanoTracker(object):
 
         u_detections = [detections[idet] for idet in u_detection]
         dists = iou_distance(oai_track, u_detections)
-        true_indices = [index for index, value in enumerate(np.any(dists < 0.7, axis=0)) if value]
-        u_detection = [det for index, det in enumerate(u_detections) if index not in true_indices]
+        true_set = set(np.where(np.any(dists < 0.7, axis=0))[0].tolist())
+        u_detection = [det for index, det in enumerate(u_detections) if index not in true_set]
 
         """ Step 4: Init new stracks"""
         for track in u_detection:
@@ -568,16 +543,10 @@ class NanoTracker(object):
         self.removed_stracks.extend(removed_stracks)
         # get scores of lost tracks
         output_stracks = [track for track in self.tracked_stracks if track.is_activated]
-        outputs = []
-        for t in output_stracks:
-            output = []
-            output.extend(t.tlbr)
-            output.append(t.track_id)
-            output.append(t.score)
-            output.append(t.cls)
-            output.append(t.det_ind)
-            outputs.append(output)
-        outputs = np.asarray(outputs)
+        if output_stracks:
+            outputs = np.array([[*t.tlbr, t.track_id, t.score, t.cls, t.det_ind] for t in output_stracks])
+        else:
+            outputs = np.empty((0, 8))
         self.pre_img = curr_img
         return outputs
 

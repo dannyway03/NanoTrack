@@ -1,0 +1,14 @@
+high_th: 0.6
+match_th_first: 0.67
+new_track_th: 0.7
+low_th: 0.1
+match_th_second: 0.3
+dynamic_tuning: false
+cth: 0.5
+high_th_m: 0.0
+new_track_th_m: 0.0
+match_th_first_m: 0.0
+obb_theta_damping: 0.8
+marginal_timeout: 0
+central_timeout: 0
+conf_thres: 0.5

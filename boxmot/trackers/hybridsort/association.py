@@ -437,7 +437,7 @@ def associate_4_points(
 
 
 def associate_4_points_with_score(
-    detections, trackers, iou_threshold, lt, rt, lb, rb, previous_obs, vdc_weight, iou_type=None, args=None
+    detections, trackers, iou_threshold, lt, rt, lb, rb, previous_obs, vdc_weight, TCM_first_step_weight, iou_type=None
 ):
     if (len(trackers) == 0):
         return np.empty((0, 2), dtype=int), np.arange(len(detections)), np.empty((0, 5), dtype=int)
@@ -456,7 +456,7 @@ def associate_4_points_with_score(
     angle_diff_cost = cost_lt + cost_rt + cost_lb + cost_rb
 
     # TCM
-    angle_diff_cost -= score_dif * args.TCM_first_step_weight
+    angle_diff_cost -= score_dif * TCM_first_step_weight
 
     if min(iou_matrix.shape) > 0:
         a = (iou_matrix > iou_threshold).astype(np.int32)
@@ -672,13 +672,13 @@ def embedding_distance(tracks_feat, detections_feat, metric='cosine'):
     :return: cost_matrix np.ndarray
     """
 
-    cost_matrix = np.zeros((len(tracks_feat), len(detections_feat)), dtype=np.float)
+    cost_matrix = np.zeros((len(tracks_feat), len(detections_feat)), dtype=float)
     if cost_matrix.size == 0:
         return cost_matrix
-    # det_features = np.asarray([track.curr_feat for track in detections], dtype=np.float)    # [detection_num, emd_dim]
+    # det_features = np.asarray([track.curr_feat for track in detections], dtype=float)    # [detection_num, emd_dim]
     # #for i, track in enumerate(tracks):
     #     #cost_matrix[i, :] = np.maximum(0.0, cdist(track.smooth_feat.reshape(1,-1), det_features, metric))
-    # track_features = np.asarray([track.smooth_feat for track in tracks], dtype=np.float)    # [track_num, emd_dim]
+    # track_features = np.asarray([track.smooth_feat for track in tracks], dtype=float)    # [track_num, emd_dim]
     # Nomalized features, metric: cosine, [track_num, detection_num]
     cost_matrix = np.maximum(0.0, cdist(tracks_feat, detections_feat, metric))
     return cost_matrix

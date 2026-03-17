@@ -1,5 +1,6 @@
 # Trial number:      232
 # HOTA, MOTA, IDF1:  [45.31]
+use_reid: false
 appearance_thresh: 0.4818211117541298
 cmc_method: sparseOptFlow
 conf_thres: 0.3501265956918775
